@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented here.
 
+## 7.1.0 - Unreleased
+
+### Added
+
+- `pharaonic.favorites.events` setting (default `true`) to turn `FavoriteCreated` and `FavoriteRemoved` off.
+- `Favorites::withoutEvents()` runs a callback without dispatching the package events for the favorites it writes. Scopes nest and restore the previous state when the callback throws.
+- English and Arabic translations of the exception messages, under the `favorites` namespace, published with the `favorites-translations` and `pharaonic-translations` tags.
+- Upgrade guide in the documentation.
+
+### Changed
+
+- `FavoriteCreated` and `FavoriteRemoved` wait for the outermost transaction on the favorites connection to commit, and are dropped when it rolls back. They were dispatched right after the write, inside the caller's transaction.
+- `favorite()` and `favoriteBy()` answer "already favorited" from the pair's unique index refusing the insert, without reading the row.
+- `declare(strict_types=1)` in every PHP file, and native return types on internal code.
+- The package now declares the `illuminate/container`, `illuminate/events`, and `illuminate/translation` components it uses.
+
+### Fixed
+
+- On MariaDB 11.6.2+ (`innodb_snapshot_isolation`), `favorite()` inside a transaction threw error 1020 when another request had just favorited the same pair; it now returns false. `toggleFavorite()` still needs the row, so it lets error 1020 through, after which the caller retries the transaction, as after a deadlock.
+
+### Compatibility
+
+- Laravel 7.30+ on PHP 8.0. MariaDB 11 joins MySQL 8.4, PostgreSQL 16, and SQLite in CI.
+
+### Behavior Changes from 7.0.x
+
+- Event listeners no longer run inside the caller's transaction: they run after it commits, and not at all when it rolls back.
+
 ## 7.0.0 - 2026-11-12
 
 First release of the Laravel 7 line, built from 6.0.0.
