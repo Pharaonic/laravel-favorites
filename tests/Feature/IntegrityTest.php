@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
@@ -9,7 +11,9 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Pharaonic\Laravel\Favorites\Events\FavoriteCreated;
 use Pharaonic\Laravel\Favorites\Models\Favorite;
+use Pharaonic\Laravel\Favorites\Support\FavoriteManager;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\Post;
+use Pharaonic\Laravel\Favorites\Tests\Fixtures\Sku;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\User;
 
 test('a favorite written by another connection is reported as already favorited', function () {
@@ -44,29 +48,120 @@ test('a favorite committed during the callers transaction is found, not thrown',
 
     $user = User::create();
     $post = Post::create();
-    $this->app['config']->set('database.connections.other', $this->app['config']->get('database.connections.testing'));
+    $marker = Post::create();
 
-    DB::transaction(function () use ($user, $post) {
-        // MySQL (REPEATABLE READ) takes the transaction's snapshot at its first read.
+    DB::transaction(function () use ($user, $post, $marker) {
+        // MySQL (REPEATABLE READ) and MariaDB take the transaction's snapshot at its first read.
         $this->assertFalse($user->hasFavorited($post));
+        $marker->forceFill(['name' => 'kept'])->save();
 
-        DB::connection('other')->table('favorites')->insert([
-            'favoriter_type' => User::class,
-            'favoriter_id' => (string) $user->getKey(),
-            'favoritable_type' => Post::class,
-            'favoritable_id' => (string) $post->getKey(),
-            'created_at' => Carbon::now(),
-            'updated_at' => Carbon::now(),
-        ]);
+        favoritesInsertFromAnotherConnection($user, $post);
 
+        // The refused insert answers: no read that MariaDB 11.6.2+ would refuse
+        // with error 1020, which would roll the caller's transaction back.
         $this->assertFalse($user->favorite($post));
-        $this->assertFalse($user->toggleFavorite($post));
+        $this->assertFalse($post->favoriteBy($user));
     });
-    DB::disconnect('other');
 
-    $this->assertFalse($user->hasFavorited($post));
-    $this->assertSame(0, Favorite::query()->count());
+    $this->assertSame('kept', Post::query()->whereKey($marker->getKey())->value('name'));
+    $this->assertSame(1, Favorite::query()->count());
 });
+
+test('toggling a favorite committed during the callers transaction', function () {
+    if (DB::connection()->getDriverName() === 'sqlite') {
+        $this->markTestSkipped('SQLite lets one connection write at a time.');
+    }
+
+    $user = User::create();
+    $post = Post::create();
+    $snapshotIsolation = favoritesUsesMariaDbSnapshotIsolation();
+
+    try {
+        DB::transaction(function () use ($user, $post) {
+            $this->assertFalse($user->hasFavorited($post));
+            favoritesInsertFromAnotherConnection($user, $post);
+
+            // toggleFavorite() needs the row, so it reads it with a lock.
+            $this->assertFalse($user->toggleFavorite($post));
+        });
+        $this->assertFalse($snapshotIsolation, 'MariaDB did not refuse the locking read.');
+        $this->assertSame(0, Favorite::query()->count());
+    } catch (QueryException $exception) {
+        // MariaDB 11.6.2+ refuses the read and rolls the transaction back; the
+        // caller retries it, as after a deadlock, and the retry sees the row.
+        $this->assertTrue($snapshotIsolation, $exception->getMessage());
+        $this->assertSame(1020, $exception->errorInfo[1] ?? null);
+        $this->assertTrue(FavoriteManager::isDeadlock($exception));
+
+        if (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+        $this->assertSame(0, DB::transactionLevel());
+        $this->assertFalse($user->toggleFavorite($post));
+        $this->assertSame(0, Favorite::query()->count());
+    }
+});
+
+test('a key naming the pair index cannot hide another violation', function () {
+    Schema::table('favorites', function (Blueprint $table) {
+        $table->unique(['favoriter_type', 'favoriter_id'], 'favorites_one_per_favoriter');
+    });
+
+    // The key ends up in the SQL bindings and in MySQL's duplicate-entry value.
+    $sku = Sku::create(['id' => 'x\' for key \'favorites_unique_pair\' "favorites_unique_pair"']);
+    $this->assertTrue($sku->favorite(Post::create()));
+
+    try {
+        $sku->favorite(Post::create());
+        $this->fail('A violation of another unique index was reported as already favorited.');
+    } catch (QueryException $exception) {
+        $this->assertTrue(FavoriteManager::isUniqueViolation($exception));
+        $this->assertFalse(FavoriteManager::isPairViolation($exception, 'favorites'));
+    }
+
+    $this->assertSame(1, Favorite::query()->count());
+});
+
+/**
+ * Insert the pair's favorite through a second connection, as another request would.
+ */
+function favoritesInsertFromAnotherConnection(User $user, Post $post): void
+{
+    config()->set('database.connections.other', config('database.connections.testing'));
+    DB::connection('other')->table('favorites')->insert([
+        'favoriter_type' => User::class,
+        'favoriter_id' => (string) $user->getKey(),
+        'favoritable_type' => Post::class,
+        'favoritable_id' => (string) $post->getKey(),
+        'created_at' => Carbon::now(),
+        'updated_at' => Carbon::now(),
+    ]);
+    DB::disconnect('other');
+}
+
+/**
+ * Whether the connection is MariaDB with innodb_snapshot_isolation on (11.6.2+ default).
+ */
+function favoritesUsesMariaDbSnapshotIsolation(): bool
+{
+    if (DB::connection()->getDriverName() !== 'mysql') {
+        return false;
+    }
+
+    $version = DB::selectOne('select version() as version');
+
+    if (! is_object($version) || ! str_contains((string) $version->version, 'MariaDB')) {
+        return false;
+    }
+
+    try {
+        $setting = DB::selectOne('select @@innodb_snapshot_isolation as enabled');
+    } catch (QueryException $exception) {
+        return false;
+    }
+
+    return is_object($setting) && (int) $setting->enabled === 1;
+}
 
 test('a violation of another unique index is not swallowed', function () {
     Schema::table('favorites', function (Blueprint $table) {
