@@ -4,9 +4,9 @@
 
 The `favorites_unique_pair` index on (`favoriter_type`, `favoriter_id`, `favoritable_type`, `favoritable_id`) is what keeps a pair to one row. The package never reads first and writes second: `favorite()` inserts the row, and when the index refuses it because the pair already has one, `favorite()` returns false. Two requests that favorite the same post at the same moment therefore get `true` and `false`, and the table holds one row.
 
-Only a refusal by a unique index counts as "already favorited", and only when the pair's row can then be read. Every other database error is thrown: a missing table, a lost connection, a `NOT NULL` failure, or a unique index of your own that refused the row.
+Only a refusal by the pair's unique index counts as "already favorited". MySQL, MariaDB and PostgreSQL name the index in the error, and SQLite lists its columns, so `favorite()` answers from the refusal itself without reading the row. When the error doesn't say which index refused the row, the package reads the pair's row and counts the refusal only when the row is there. Every other database error is thrown: a missing table, a lost connection, a `NOT NULL` failure, or a unique index of your own that refused the row.
 
-Inside a transaction the insert runs in a savepoint, so a refused insert doesn't abort your transaction on PostgreSQL. The pair's row is then read with a locking read, so a favorite another request committed after your transaction started is still found: on MySQL, whose transactions read from a snapshot, a plain read would miss it.
+Inside a transaction the insert runs in a savepoint, so a refused insert doesn't abort your transaction on PostgreSQL. `toggleFavorite()` needs the existing row, so it reads it with a locking read: a favorite another request committed after your transaction started is still found, where a plain read from MySQL's snapshot would miss it.
 
 ### Deadlocks
 
@@ -17,6 +17,28 @@ DB::transaction(function () use ($user, $post) {
     $user->favorite($post);
     // ...
 }, 3);
+```
+
+### MariaDB 11.6 and later
+
+MariaDB 11.6.2 turned on `innodb_snapshot_isolation` by default. A locking read inside a transaction that meets a row committed after the transaction started then fails with error 1020 (`Record has changed since last read`), and MariaDB rolls the whole transaction back.
+
+`favorite()` and `favoriteBy()` never make that read, so they return false and your transaction carries on. `toggleFavorite()` has to read the row to delete it, so the error reaches you as an `Illuminate\Database\QueryException` whose `errorInfo[1]` is `1020`. Your transaction is gone at that point: run it again, as after a deadlock. Laravel 13's `DB::transaction($callback, $attempts)` doesn't recognize this error, so catch it yourself:
+
+```php
+use Illuminate\Database\QueryException;
+
+for ($attempt = 1; ; $attempt++) {
+    try {
+        return DB::transaction(function () use ($user, $post) {
+            return $user->toggleFavorite($post);
+        });
+    } catch (QueryException $exception) {
+        if (($exception->errorInfo[1] ?? null) !== 1020 || $attempt === 3) {
+            throw $exception;
+        }
+    }
+}
 ```
 
 ### Removing
@@ -37,4 +59,4 @@ What is not: two toggles of the same pair at the same moment are not serialized.
 
 ### Tested databases
 
-The test suite runs on SQLite, MySQL 8.4 and PostgreSQL 16, including tests that start several PHP processes, each with its own connection, favoriting, unfavoriting or toggling the same pair at the same moment. On SQLite the database file serializes those writes; MySQL and PostgreSQL run them in parallel.
+The test suite runs on SQLite, MySQL 8.4, MariaDB 11 and PostgreSQL 16, including tests that start several PHP processes, each with its own connection, favoriting, unfavoriting or toggling the same pair at the same moment. On SQLite the database file serializes those writes; MySQL, MariaDB and PostgreSQL run them in parallel.
