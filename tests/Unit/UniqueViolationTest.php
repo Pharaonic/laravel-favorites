@@ -37,7 +37,8 @@ class UniqueViolationTest extends TestCase
     public function test_only_unique_violations_are_recognized(string $sqlState, ?int $driverCode, string $message, bool $unique): void
     {
         $pdo = new PDOException($message);
-        $pdo->errorInfo = [$sqlState, $driverCode, $message];
+        // PDO keeps the driver's own message, without the SQLSTATE prefix, in errorInfo[2].
+        $pdo->errorInfo = [$sqlState, $driverCode, (string) preg_replace('/\ASQLSTATE\[\w+\]: [^:]+: \d+ /', '', $message)];
 
         $exception = new QueryException('insert into "favorites" ...', [], $pdo);
 
@@ -76,31 +77,61 @@ class UniqueViolationTest extends TestCase
     }
 
     /**
-     * @return array<string, array{0: string, 1: bool}>
+     * @return array<string, array{0: string, 1: int, 2: string, 3: bool}>
      */
     public function pairViolations(): array
     {
+        $columns = 'favorites.favoriter_type, favorites.favoriter_id, favorites.favoritable_type, favorites.favoritable_id';
+
         return [
-            'mysql 8' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'favorites.favorites_unique_pair'", true],
-            'mariadb' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'favorites_unique_pair'", true],
-            'pgsql' => ['SQLSTATE[23505]: Unique violation: 7 ERROR: duplicate key value violates unique constraint "favorites_unique_pair"', true],
-            'sqlite' => ['SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: favorites.favoriter_type, favorites.favoriter_id, favorites.favoritable_type, favorites.favoritable_id', true],
-            'another mysql index' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'favorites.favorites_extra_unique'", false],
-            'an index ending like ours' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'old_favorites_unique_pair'", false],
-            'another pgsql index' => ['SQLSTATE[23505]: Unique violation: 7 ERROR: duplicate key value violates unique constraint "favorites_extra_unique"', false],
-            'another sqlite index' => ['SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: favorites.favoriter_id', false],
-            'sqlsrv' => ['SQLSTATE[23000]: [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY constraint', false],
+            'mysql 8' => ['23000', 1062, "Duplicate entry 'App\\User-1-App\\Post-1' for key 'favorites.favorites_unique_pair'", true],
+            'mariadb' => ['23000', 1062, "Duplicate entry 'App\\User-1-App\\Post-1' for key 'favorites_unique_pair'", true],
+            'mysql key name variant' => ['23000', 1586, "Duplicate entry 'x' for key 'favorites_unique_pair'", true],
+            'pgsql' => ['23505', 7, "ERROR:  duplicate key value violates unique constraint \"favorites_unique_pair\"\nDETAIL:  Key (favoriter_type)=(x) already exists.", true],
+            'sqlite' => ['23000', 19, 'UNIQUE constraint failed: '.$columns, true],
+            'another mysql index' => ['23000', 1062, "Duplicate entry 'x' for key 'favorites.favorites_extra_unique'", false],
+            'an index ending like ours' => ['23000', 1062, "Duplicate entry 'x' for key 'old_favorites_unique_pair'", false],
+            'a mysql value naming our index' => ['23000', 1062, "Duplicate entry 'App\\Sku-x' for key 'favorites_unique_pair'' for key 'favorites.favorites_one_per_favoriter'", false],
+            'another pgsql index' => ['23505', 7, "ERROR:  duplicate key value violates unique constraint \"favorites_extra_unique\"\nDETAIL:  Key (favoriter_id)=(x\" violates unique constraint \"favorites_unique_pair\") already exists.", false],
+            'another sqlite index' => ['23000', 19, 'UNIQUE constraint failed: favorites.favoriter_type, favorites.favoriter_id', false],
+            'a sqlite not null' => ['23000', 19, 'NOT NULL constraint failed: favorites.favoriter_id', false],
+            'not a unique violation' => ['HY000', 2006, "MySQL server has gone away for key 'favorites_unique_pair'", false],
+            'sqlsrv' => ['23000', 2627, 'Violation of UNIQUE KEY constraint', false],
         ];
     }
 
     /**
      * @dataProvider pairViolations
      */
-    public function test_only_the_pair_index_is_recognized(string $message, bool $pair): void
+    public function test_only_the_pair_index_is_recognized(string $sqlState, int $driverCode, string $driverMessage, bool $pair): void
     {
-        $pdo = new PDOException($message);
-        $exception = new QueryException('insert into "favorites" ...', [], $pdo);
+        $this->assertSame($pair, FavoriteManager::isPairViolation($this->exception($sqlState, $driverCode, $driverMessage, []), 'favorites'));
+    }
 
-        $this->assertSame($pair, FavoriteManager::isPairViolation($exception, 'favorites'));
+    public function test_the_sql_bindings_never_decide(): void
+    {
+        // Laravel appends the SQL with its bindings to the message; a key the
+        // application stores may contain anything, including our index name.
+        $bindings = ["x' for key 'favorites_unique_pair'", '"favorites_unique_pair"', 'UNIQUE constraint failed: favorites.favoriter_type, favorites.favoriter_id, favorites.favoritable_type, favorites.favoritable_id'];
+
+        $otherIndex = $this->exception('23000', 1062, "Duplicate entry 'x' for key 'favorites.favorites_one_per_favoriter'", $bindings);
+        $this->assertStringContainsString("'favorites_unique_pair'", $otherIndex->getMessage());
+        $this->assertTrue(FavoriteManager::isUniqueViolation($otherIndex));
+        $this->assertFalse(FavoriteManager::isPairViolation($otherIndex, 'favorites'));
+
+        $notNull = $this->exception('23000', 19, 'NOT NULL constraint failed: favorites.favoriter_id', $bindings);
+        $this->assertFalse(FavoriteManager::isUniqueViolation($notNull));
+        $this->assertFalse(FavoriteManager::isPairViolation($notNull, 'favorites'));
+    }
+
+    /**
+     * @param  array<int, string>  $bindings
+     */
+    private function exception(string $sqlState, int $driverCode, string $driverMessage, array $bindings): QueryException
+    {
+        $pdo = new PDOException('SQLSTATE['.$sqlState.']: '.$driverCode.' '.$driverMessage);
+        $pdo->errorInfo = [$sqlState, $driverCode, $driverMessage];
+
+        return new QueryException('insert into "favorites" ("favoriter_id") values (?, ?, ?)', $bindings, $pdo);
     }
 }

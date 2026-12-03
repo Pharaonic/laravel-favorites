@@ -15,6 +15,7 @@ use Pharaonic\Laravel\Favorites\Events\FavoriteCreated;
 use Pharaonic\Laravel\Favorites\Models\Favorite;
 use Pharaonic\Laravel\Favorites\Support\FavoriteManager;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\Post;
+use Pharaonic\Laravel\Favorites\Tests\Fixtures\Sku;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\User;
 use Pharaonic\Laravel\Favorites\Tests\TestCase;
 
@@ -119,6 +120,27 @@ class IntegrityTest extends TestCase
         $this->expectException(QueryException::class);
 
         $user->favorite(Post::create());
+    }
+
+    public function test_a_key_naming_the_pair_index_cannot_hide_another_violation(): void
+    {
+        Schema::table('favorites', function (Blueprint $table) {
+            $table->unique(['favoriter_type', 'favoriter_id'], 'favorites_one_per_favoriter');
+        });
+
+        // The key ends up in the SQL bindings and in MySQL's duplicate-entry value.
+        $sku = Sku::create(['id' => 'x\' for key \'favorites_unique_pair\' "favorites_unique_pair"']);
+        $this->assertTrue($sku->favorite(Post::create()));
+
+        try {
+            $sku->favorite(Post::create());
+            $this->fail('A violation of another unique index was reported as already favorited.');
+        } catch (QueryException $exception) {
+            $this->assertTrue(FavoriteManager::isUniqueViolation($exception));
+            $this->assertFalse(FavoriteManager::isPairViolation($exception, 'favorites'));
+        }
+
+        $this->assertSame(1, Favorite::query()->count());
     }
 
     public function test_other_database_errors_are_not_swallowed(): void

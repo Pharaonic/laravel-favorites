@@ -178,8 +178,9 @@ final class FavoriteManager
             return true;
         }
 
-        // SQLite reports every constraint failure as code 19.
-        return str_contains($exception->getMessage(), 'UNIQUE constraint failed');
+        // SQLite reports every constraint failure as code 19; the driver's own
+        // message, never the SQL and bindings Laravel appends, tells them apart.
+        return $driverCode === 19 && str_starts_with(self::driverMessage($exception), 'UNIQUE constraint failed: ');
     }
 
     /**
@@ -200,26 +201,62 @@ final class FavoriteManager
     }
 
     /**
-     * Whether the unique index that refused the row is the pair index, read from
-     * the message. MySQL, MariaDB and PostgreSQL name the index; SQLite lists the
-     * columns. False when the message does not say, so the caller reads the row.
+     * Whether the pair index refused the row. Only a unique violation counts, and
+     * only the driver's own message is read, never the SQL and bindings Laravel
+     * appends to it, so a key that contains the index name can't pass for it:
+     *
+     * - MySQL and MariaDB end the message with the key name, after the duplicate
+     *   value: "... for key 'favorites_unique_pair'" (MySQL 8 adds "favorites.");
+     * - PostgreSQL names the constraint on the first line; the values follow in DETAIL;
+     * - SQLite lists the index columns and nothing else.
+     *
+     * False when the message says otherwise, or nothing, so the caller reads the row.
      */
     public static function isPairViolation(QueryException $exception, string $table): bool
     {
-        $message = $exception->getMessage();
-        $index = $table.'_unique_pair';
-
-        foreach (["'".$index."'", '.'.$index."'", '"'.$index.'"'] as $needle) {
-            if (str_contains($message, $needle)) {
-                return true;
-            }
+        if (! self::isUniqueViolation($exception)) {
+            return false;
         }
 
-        $columns = array_map(static function (string $column) use ($table): string {
-            return $table.'.'.$column;
-        }, ['favoriter_type', 'favoriter_id', 'favoritable_type', 'favoritable_id']);
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
+        $driverCode = $errorInfo[1] ?? null;
+        $message = self::driverMessage($exception);
+        $index = preg_quote($table.'_unique_pair', '/');
+        $quotedTable = preg_quote($table, '/');
 
-        return str_contains($message, 'UNIQUE constraint failed: '.implode(', ', $columns));
+        if (in_array($driverCode, [1062, 1586], true)) {
+            return preg_match('/ for key \'(?:'.$quotedTable.'\.)?'.$index.'\'\z/', $message) === 1;
+        }
+
+        if (($errorInfo[0] ?? null) === '23505') {
+            return preg_match('/\AERROR:\s+duplicate key value violates unique constraint "'.$index.'"(?:\R|\z)/', $message) === 1;
+        }
+
+        if ($driverCode === 19) {
+            $columns = array_map(static function (string $column) use ($table): string {
+                return $table.'.'.$column;
+            }, ['favoriter_type', 'favoriter_id', 'favoritable_type', 'favoritable_id']);
+
+            return $message === 'UNIQUE constraint failed: '.implode(', ', $columns);
+        }
+
+        return false;
+    }
+
+    /**
+     * The driver's own error message, without the SQL and bindings Laravel appends.
+     */
+    private static function driverMessage(QueryException $exception): string
+    {
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
+
+        if (isset($errorInfo[2]) && is_string($errorInfo[2])) {
+            return $errorInfo[2];
+        }
+
+        $previous = $exception->getPrevious();
+
+        return $previous instanceof \Throwable ? $previous->getMessage() : '';
     }
 
     /**
