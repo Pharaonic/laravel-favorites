@@ -18,13 +18,15 @@ None. Everything the package does is Eloquent glue.
 
 Configuration keys (`pharaonic.favorites.*`), publish tags, and registered Blade, Artisan, macro, and validation names are public API.
 
-- Configuration: `pharaonic.favorites.table` (default `favorites`) and `pharaonic.favorites.cleanup_on_delete` (default `true`).
-- Publish tags: `pharaonic`, `laravel-favorites`, `pharaonic-config`, `favorites-config`, `pharaonic-migrations`, and `favorites-migrations`.
+- Configuration: `pharaonic.favorites.table` (default `favorites`), `pharaonic.favorites.events` (default `true`), and `pharaonic.favorites.cleanup_on_delete` (default `true`).
+- Publish tags: `pharaonic`, `laravel-favorites`, `pharaonic-config`, `favorites-config`, `pharaonic-migrations`, `favorites-migrations`, `pharaonic-translations`, and `favorites-translations`.
+- Translations: namespace `favorites`, `resources/lang/{en,ar}/messages.php`; the keys are public API, because applications override them.
+- `Favorites::withoutEvents(callable)` returns the callback's result.
 - `CanFavorite`: `favorite()`, `unfavorite()`, `hasFavorited()`, `toggleFavorite()`, `givenFavorites()`. `HasFavorites`: `favorites()`, `favoriteBy()`, `unfavoriteBy()`, `favoritedBy()`, `scopeWhereFavoritedBy()`. Neither trait defines a method of the other, so a model can use both.
 - `favorite()`, `favoriteBy()`, `unfavorite()`, and `unfavoriteBy()` return whether the call changed the table; `toggleFavorite()` returns the state it left. `hasFavorited()` and `favoritedBy()` return false for an unsaved model; the writes throw `InvalidArgumentException` for one.
 - `Models\Favorite` with `favoriter()`, `favoritable()`, `scopeWhereFavoriter()`, `scopeWhereFavoritable()`, and the columns `favoriter_type`, `favoriter_id`, `favoritable_type`, `favoritable_id`.
 - `Events\FavoriteCreated` and `Events\FavoriteRemoved`, each with public `$favorite`, `$favoriter`, and `$favoritable`, dispatched only when the call inserted or deleted the row.
-- `Support\FavoriteManager` and `Relations\FavoritesMorphMany` are internal.
+- `Support\FavoriteManager`, `Support\Transactions`, `Relations\FavoritesMorphMany`, and `Favorites::dispatchesEvents()` are internal.
 
 ## Package-specific constraints
 
@@ -32,13 +34,14 @@ Configuration keys (`pharaonic.favorites.*`), publish tags, and registered Blade
 - Later schema changes go in new migrations, never in the released one.
 - The migration refuses to run over an existing table: one another package or migration created would lack the unique index.
 - Index names start with the table name (`{table}_unique_pair`, `{table}_favoritable_index`), because PostgreSQL index names are unique per schema and `pharaonic/laravel-likes` and `pharaonic/laravel-follows` use the same suffixes. The unique index leads with the favoriter columns, so it also serves `givenFavorites()` and the favoriter cleanup; `{table}_favoritable_index` serves `favorites()`, `withCount('favorites')`, and the favoritable cleanup.
-- Uniqueness comes from the `{table}_unique_pair` index, never from a read before the write. A unique violation counts as "already favorited" only when the pair's row can be read afterwards; otherwise the insert is retried, then the exception is rethrown. Inside a transaction that read is a locking read (`sharedLock()`): a plain read under MySQL's REPEATABLE READ returns the transaction's snapshot and misses a row another request committed since, so the duplicate would be thrown instead of reported.
-- A deadlock (SQLSTATE `40001` or `40P01`, MySQL error 1213) on the insert or delete runs the statement again, up to three times, but only outside a transaction: inside one, the database already rolled the caller's transaction back.
+- Uniqueness comes from the `{table}_unique_pair` index, never from a read before the write. For `favorite()`, a unique violation that names the pair index (MySQL, MariaDB, PostgreSQL) or lists its columns (SQLite) is the answer, "already favorited", with no read. Otherwise, and always for `toggleFavorite()`, which needs the row, it counts only when the pair's row can be read afterwards; if not, the insert is retried, then the exception is rethrown. Inside a transaction that read is a locking read (`sharedLock()`): a plain read under MySQL's REPEATABLE READ returns the transaction's snapshot and misses a row another request committed since.
+- MariaDB 11.6.2+ (`innodb_snapshot_isolation=ON`) refuses that locking read with error 1020 when the row was committed after the transaction's snapshot, and rolls the whole transaction back. That is why `favorite()` doesn't read: answering "already favorited" after the read failed would hide that the caller's transaction is gone. `toggleFavorite()` rethrows the error; `isDeadlock()` counts 1020, so outside a transaction the statement is retried like a deadlock. `IntegrityTest` covers both on MariaDB, which runs in CI.
+- A deadlock (SQLSTATE `40001` or `40P01`, MySQL error 1213, MariaDB error 1020) on the insert or delete runs the statement again, up to three times, but only outside a transaction: inside one, the database already rolled the caller's transaction back.
 - Ids are stored as strings (`varchar(64)`), so the favorites relations compare the parent key as a string in `has()`, `whereHas()`, and `withCount()` (`FavoritesMorphMany`): PostgreSQL refuses `bigint = varchar` and `uuid = varchar`. MySQL uses `CONCAT()` rather than `CAST()`, which fails when the connection collation differs from the table's.
-- Events are dispatched right after the write, inside the caller's transaction when there is one, because `ShouldDispatchAfterCommit` needs Laravel 10.30.
+- Events wait for the outermost commit on the favorites connection and are dropped on rollback, through `Support\Transactions` (the same class as `laravel-has-files`), which listens to the connection's transaction events: `ShouldDispatchAfterCommit` needs Laravel 10.30 and `DB::afterCommit()` 8.19. Whether an event is dispatched (`events` setting, `Favorites::withoutEvents()`) is decided when the favorite is written. `withoutEvents()` keeps a static counter restored in `finally`, so nothing leaks into the next request or job.
 - `phpstan.neon.dist` also analyses `tests/Fixtures`: PHPStan analyses a trait only through a class that uses it.
 - `toggleFavorite()` inserts first and deletes the row the unique index points at. Nothing serializes the two steps, so concurrent toggles of one pair are not linearizable; the tests only promise that they never leave two rows.
-- `ConcurrencyTest` runs separate PHP processes against a shared database: a SQLite file by default, MySQL or PostgreSQL through the `FAVORITES_DB*` environment variables (`.github/workflows/databases.yml`).
+- `ConcurrencyTest` runs separate PHP processes against a shared database: a SQLite file by default, MySQL, MariaDB (driver `mysql`), or PostgreSQL through the `FAVORITES_DB*` environment variables (the `databases` job of `.github/workflows/build.yml`).
 
 ## Branch notes
 
