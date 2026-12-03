@@ -1,7 +1,10 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Support;
 
+use Illuminate\Container\Container;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -9,9 +12,11 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Lang;
 use InvalidArgumentException;
 use Pharaonic\Laravel\Favorites\Events\FavoriteCreated;
 use Pharaonic\Laravel\Favorites\Events\FavoriteRemoved;
+use Pharaonic\Laravel\Favorites\Favorites;
 use Pharaonic\Laravel\Favorites\Models\Favorite;
 use Pharaonic\Laravel\Favorites\Relations\FavoritesMorphMany;
 use Stringable;
@@ -43,7 +48,7 @@ final class FavoriteManager
      */
     public static function favorite(Model $favoriter, Model $favoritable): bool
     {
-        return self::insert($favoriter, $favoritable)[1];
+        return self::insert($favoriter, $favoritable, false)[1];
     }
 
     /**
@@ -66,7 +71,7 @@ final class FavoriteManager
      */
     public static function toggle(Model $favoriter, Model $favoritable): bool
     {
-        [$favorite, $created] = self::insert($favoriter, $favoritable);
+        [$favorite, $created] = self::insert($favoriter, $favoritable, true);
 
         if ($created) {
             return true;
@@ -173,8 +178,9 @@ final class FavoriteManager
             return true;
         }
 
-        // SQLite reports every constraint failure as code 19.
-        return str_contains($exception->getMessage(), 'UNIQUE constraint failed');
+        // SQLite reports every constraint failure as code 19; the driver's own
+        // message, never the SQL and bindings Laravel appends, tells them apart.
+        return $driverCode === 19 && str_starts_with(self::driverMessage($exception), 'UNIQUE constraint failed: ');
     }
 
     /**
@@ -188,16 +194,125 @@ final class FavoriteManager
 
         // MySQL and MariaDB report ER_LOCK_DEADLOCK (1213) as 40001, like SQL
         // Server's deadlock victim; PostgreSQL uses 40P01 for deadlock_detected.
-        return in_array($sqlState, ['40001', '40P01'], true) || $driverCode === 1213;
+        // MariaDB 11.6.2+ (innodb_snapshot_isolation) reports ER_CHECKREAD (1020)
+        // when a locking read meets a row committed after the transaction's
+        // snapshot, and rolls the whole transaction back, like a deadlock.
+        return in_array($sqlState, ['40001', '40P01'], true) || in_array($driverCode, [1213, 1020], true);
+    }
+
+    /**
+     * Whether the pair index refused the row. Only a unique violation counts, and
+     * only the driver's own message is read, never the SQL and bindings Laravel
+     * appends to it, so a key that contains the index name can't pass for it:
+     *
+     * - MySQL and MariaDB end the message with the key name, after the duplicate
+     *   value: "... for key 'favorites_unique_pair'" (MySQL 8 adds "favorites.");
+     * - PostgreSQL names the constraint on the first line; the values follow in DETAIL;
+     * - SQLite lists the index columns and nothing else.
+     *
+     * False when the message says otherwise, or nothing, so the caller reads the row.
+     */
+    public static function isPairViolation(QueryException $exception, string $table): bool
+    {
+        if (! self::isUniqueViolation($exception)) {
+            return false;
+        }
+
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
+        $driverCode = $errorInfo[1] ?? null;
+        $message = self::driverMessage($exception);
+        $index = preg_quote($table.'_unique_pair', '/');
+        $quotedTable = preg_quote($table, '/');
+
+        if (in_array($driverCode, [1062, 1586], true)) {
+            return preg_match('/ for key \'(?:'.$quotedTable.'\.)?'.$index.'\'\z/', $message) === 1;
+        }
+
+        if (($errorInfo[0] ?? null) === '23505') {
+            return preg_match('/\AERROR:\s+duplicate key value violates unique constraint "'.$index.'"(?:\R|\z)/', $message) === 1;
+        }
+
+        if ($driverCode === 19) {
+            $columns = array_map(static function (string $column) use ($table): string {
+                return $table.'.'.$column;
+            }, ['favoriter_type', 'favoriter_id', 'favoritable_type', 'favoritable_id']);
+
+            return $message === 'UNIQUE constraint failed: '.implode(', ', $columns);
+        }
+
+        return false;
+    }
+
+    /**
+     * The driver's own error message, without the SQL and bindings Laravel appends.
+     */
+    private static function driverMessage(QueryException $exception): string
+    {
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
+
+        if (isset($errorInfo[2]) && is_string($errorInfo[2])) {
+            return $errorInfo[2];
+        }
+
+        $previous = $exception->getPrevious();
+
+        return $previous instanceof \Throwable ? $previous->getMessage() : '';
+    }
+
+    /**
+     * Dispatch a package event once the outermost transaction on the connection
+     * commits (now when none is open), unless events are turned off or
+     * Favorites::withoutEvents() is running. Both are decided now, when the
+     * favorite is written, not when the transaction commits.
+     */
+    public static function dispatch(object $event, ConnectionInterface $connection): void
+    {
+        if (! Favorites::dispatchesEvents()) {
+            return;
+        }
+
+        $transactions = Container::getInstance()->make(Transactions::class);
+
+        if (! $transactions instanceof Transactions) {
+            Event::dispatch($event);
+
+            return;
+        }
+
+        $transactions->afterCommit($connection, static function () use ($event): void {
+            Event::dispatch($event);
+        });
+    }
+
+    /**
+     * A package message in the application's locale.
+     *
+     * @param  array<string, string|int>  $replace
+     */
+    public static function message(string $key, array $replace = []): string
+    {
+        $line = Lang::get('favorites::messages.'.$key, $replace);
+
+        return is_string($line) ? $line : $key;
     }
 
     /**
      * Insert the favorite, unless the pair already has one.
      *
+     * With $needsRow false (favorite()), a refusal by the pair index is the answer:
+     * the pair is favorited, and no read follows. Inside a transaction, that read
+     * would be a locking read, which MariaDB 11.6.2+ (snapshot isolation) refuses
+     * with error 1020 when another request committed the row after the caller's
+     * transaction started, rolling the caller's transaction back. toggleFavorite()
+     * needs the row, so it reads it, and that error reaches the caller, who retries
+     * the transaction as after a deadlock.
+     *
      * @return array{0: Favorite|null, 1: bool} the favorite (null when a model event
-     *                                          cancelled the insert), and whether this call created it
+     *                                          cancelled the insert, or when $needsRow is
+     *                                          false and the pair index refused it), and
+     *                                          whether this call created it
      */
-    private static function insert(Model $favoriter, Model $favoritable): array
+    private static function insert(Model $favoriter, Model $favoritable, bool $needsRow): array
     {
         $pair = self::pair($favoriter, $favoritable);
 
@@ -209,12 +324,16 @@ final class FavoriteManager
                 // Inside a transaction, a savepoint keeps a refused insert from
                 // aborting the caller's transaction (PostgreSQL aborts it otherwise).
                 $saved = $connection->transactionLevel() > 0
-                    ? $connection->transaction(function () use ($favorite) {
+                    ? $connection->transaction(function () use ($favorite): bool {
                         return $favorite->save();
                     })
                     : $favorite->save();
             } catch (QueryException $exception) {
                 if (self::isUniqueViolation($exception)) {
+                    if (! $needsRow && self::isPairViolation($exception, $favorite->getTable())) {
+                        return [null, false];
+                    }
+
                     $existing = self::findPair($pair, true);
 
                     if ($existing instanceof Favorite) {
@@ -239,7 +358,7 @@ final class FavoriteManager
                 return [null, false];
             }
 
-            Event::dispatch(new FavoriteCreated($favorite, $favoriter, $favoritable));
+            self::dispatch(new FavoriteCreated($favorite, $favoriter, $favoritable), $connection);
 
             return [$favorite, true];
         }
@@ -267,7 +386,7 @@ final class FavoriteManager
         if ($deleted) {
             $favorite->exists = false;
 
-            Event::dispatch(new FavoriteRemoved($favorite, $favoriter, $favoritable));
+            self::dispatch(new FavoriteRemoved($favorite, $favoriter, $favoritable), $favorite->getConnection());
         }
 
         return $deleted;
@@ -336,34 +455,33 @@ final class FavoriteManager
     private static function endpoint(Model $model, string $side): array
     {
         if (! $model->exists) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] is not saved: save it before it favorites or is favorited.', $side, get_class($model)
-            ));
+            throw new InvalidArgumentException(self::message('unsaved', [
+                'side' => self::message($side), 'model' => get_class($model),
+            ]));
         }
 
         $key = self::key($model);
 
         if ($key === null) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] has no usable primary key.', $side, get_class($model)
-            ));
+            throw new InvalidArgumentException(self::message('no_key', [
+                'side' => self::message($side), 'model' => get_class($model),
+            ]));
         }
 
         if (mb_strlen($key) > self::KEY_LENGTH) {
-            throw new InvalidArgumentException(sprintf(
-                'The key of the %s [%s] is %d characters long; the favorites table stores keys of up to %d characters.',
-                $side, get_class($model), mb_strlen($key), self::KEY_LENGTH
-            ));
+            throw new InvalidArgumentException(self::message('key_too_long', [
+                'side' => self::message($side), 'model' => get_class($model),
+                'length' => mb_strlen($key), 'max' => self::KEY_LENGTH,
+            ]));
         }
 
         $type = $model->getMorphClass();
 
         if (mb_strlen($type) > self::TYPE_LENGTH) {
-            throw new InvalidArgumentException(sprintf(
-                'The morph type of the %s [%s] is %d characters long; the favorites table stores types of up to %d characters. '
-                .'Register a shorter alias with Relation::morphMap().',
-                $side, get_class($model), mb_strlen($type), self::TYPE_LENGTH
-            ));
+            throw new InvalidArgumentException(self::message('type_too_long', [
+                'side' => self::message($side), 'model' => get_class($model),
+                'length' => mb_strlen($type), 'max' => self::TYPE_LENGTH,
+            ]));
         }
 
         return [$type, $key];
