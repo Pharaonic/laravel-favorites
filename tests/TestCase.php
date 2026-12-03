@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Tests;
 
 use Illuminate\Contracts\Console\Kernel;
