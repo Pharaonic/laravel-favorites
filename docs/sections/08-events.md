@@ -41,7 +41,38 @@ public function boot(): void
 
 ### When listeners run
 
-The events are dispatched right after the insert or delete. When you favorite inside a database transaction, the listeners run before that transaction commits, and a rollback afterwards does not take the event back. Make a listener that must only see committed favorites a queued listener dispatched after your transaction, or call `favorite()` outside it.
+Outside a transaction, the events are dispatched right after the insert or delete. Inside one, they wait until the outermost transaction on the favorites connection commits, so a listener only sees favorites that were saved. A rollback drops them, including an inner transaction that rolls back inside an outer one that commits: only the events of the favorites that were kept are dispatched.
+
+```php
+DB::transaction(function () use ($user, $post) {
+    $user->favorite($post);   // no event yet
+    $order->save();
+});                           // FavoriteCreated is dispatched here
+```
+
+### Turning events off
+
+Set `events` to `false` to dispatch neither event:
+
+```php title="config/pharaonic/favorites.php"
+'events' => false,
+```
+
+To silence them for some calls only, such as an import, use `Favorites::withoutEvents()`. It returns what the callback returns:
+
+```php
+use Pharaonic\Laravel\Favorites\Favorites;
+
+$created = Favorites::withoutEvents(function () use ($user, $posts) {
+    return $posts->filter(function ($post) use ($user) {
+        return $user->favorite($post);
+    });
+});
+```
+
+- It silences `FavoriteCreated` and `FavoriteRemoved` only. Laravel's own events, including the `Favorite` model's `creating` and `created`, and other packages' events still run.
+- The decision is taken when a favorite is written: a favorite written inside the callback stays silent even when its transaction commits after the callback returned.
+- Calls nest, and the previous state comes back when the callback throws.
 
 ### Model events
 
