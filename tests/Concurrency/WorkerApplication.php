@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Tests\Concurrency;
 
 use Pharaonic\Laravel\Favorites\Tests\TestCase;
