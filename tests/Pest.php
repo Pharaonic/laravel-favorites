@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -53,4 +55,28 @@ function tableIndexes(string $table): array
     }
 
     return $indexes;
+}
+
+/**
+ * A path with forward slashes, so paths built on Windows compare equal.
+ */
+function normalizedPath(string $path): string
+{
+    return str_replace('\\', '/', $path);
+}
+
+/**
+ * Where each publish tag sends a package path, with normalized separators.
+ *
+ * @return array<string, string>
+ */
+function publishedPaths(string $provider, string $tag): array
+{
+    $published = [];
+
+    foreach (Illuminate\Support\ServiceProvider::pathsToPublish($provider, $tag) as $from => $to) {
+        $published[normalizedPath(realpath($from) ?: $from)] = normalizedPath($to);
+    }
+
+    return $published;
 }
