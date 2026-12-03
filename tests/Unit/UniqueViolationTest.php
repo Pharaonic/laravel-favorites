@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Tests\Unit;
 
 use Illuminate\Database\QueryException;
@@ -55,6 +57,7 @@ class UniqueViolationTest extends TestCase
             'pgsql serialization failure' => ['40001', 7, 'SQLSTATE[40001]: Serialization failure: 7 ERROR: could not serialize access', true],
             'pgsql unique violation' => ['23505', 7, 'SQLSTATE[23505]: Unique violation: 7 ERROR: duplicate key value', false],
             'sqlite locked' => ['HY000', 5, 'SQLSTATE[HY000]: General error: 5 database is locked', false],
+            'mariadb snapshot conflict' => ['HY000', 1020, "SQLSTATE[HY000]: General error: 1020 Record has changed since last read in table 'favorites'; try restarting transaction", true],
             'sqlsrv deadlock victim' => ['40001', 1205, 'SQLSTATE[40001]: [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Transaction was deadlocked', true],
         ];
     }
@@ -70,5 +73,34 @@ class UniqueViolationTest extends TestCase
         $exception = new QueryException('insert into "favorites" ...', [], $pdo);
 
         $this->assertSame($deadlock, FavoriteManager::isDeadlock($exception));
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: bool}>
+     */
+    public function pairViolations(): array
+    {
+        return [
+            'mysql 8' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'favorites.favorites_unique_pair'", true],
+            'mariadb' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'favorites_unique_pair'", true],
+            'pgsql' => ['SQLSTATE[23505]: Unique violation: 7 ERROR: duplicate key value violates unique constraint "favorites_unique_pair"', true],
+            'sqlite' => ['SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: favorites.favoriter_type, favorites.favoriter_id, favorites.favoritable_type, favorites.favoritable_id', true],
+            'another mysql index' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'favorites.favorites_extra_unique'", false],
+            'an index ending like ours' => ["SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'x' for key 'old_favorites_unique_pair'", false],
+            'another pgsql index' => ['SQLSTATE[23505]: Unique violation: 7 ERROR: duplicate key value violates unique constraint "favorites_extra_unique"', false],
+            'another sqlite index' => ['SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: favorites.favoriter_id', false],
+            'sqlsrv' => ['SQLSTATE[23000]: [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY constraint', false],
+        ];
+    }
+
+    /**
+     * @dataProvider pairViolations
+     */
+    public function test_only_the_pair_index_is_recognized(string $message, bool $pair): void
+    {
+        $pdo = new PDOException($message);
+        $exception = new QueryException('insert into "favorites" ...', [], $pdo);
+
+        $this->assertSame($pair, FavoriteManager::isPairViolation($exception, 'favorites'));
     }
 }

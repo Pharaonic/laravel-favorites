@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Tests\Feature;
 
 use Illuminate\Support\ServiceProvider;
@@ -16,6 +18,7 @@ class ServiceProviderTest extends TestCase
     public function test_the_configuration_defaults_are_merged(): void
     {
         $this->assertSame('favorites', $this->app['config']->get('pharaonic.favorites.table'));
+        $this->assertTrue($this->app['config']->get('pharaonic.favorites.events'));
         $this->assertTrue($this->app['config']->get('pharaonic.favorites.cleanup_on_delete'));
     }
 
@@ -49,6 +52,22 @@ class ServiceProviderTest extends TestCase
 
             $this->assertArrayHasKey($source, $published, $tag);
             $this->assertSame($this->app->databasePath('migrations'), $published[$source]);
+        }
+    }
+
+    public function test_the_translations_are_published_to_lang_vendor_favorites(): void
+    {
+        $source = realpath(__DIR__.'/../../resources/lang');
+
+        foreach (['pharaonic', 'laravel-favorites', 'pharaonic-translations', 'favorites-translations'] as $tag) {
+            $published = [];
+
+            foreach (ServiceProvider::pathsToPublish(FavoritesServiceProvider::class, $tag) as $from => $to) {
+                $published[realpath($from) ?: $from] = $to;
+            }
+
+            $this->assertArrayHasKey($source, $published, $tag);
+            $this->assertSame($this->app->resourcePath('lang/vendor/favorites'), $published[$source]);
         }
     }
 }
