@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Support\Facades\Event;
 use Pharaonic\Laravel\Favorites\Events\FavoriteCreated;
 use Pharaonic\Laravel\Favorites\Events\FavoriteRemoved;
