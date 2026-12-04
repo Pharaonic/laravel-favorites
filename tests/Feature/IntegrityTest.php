@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pharaonic\Laravel\Favorites\Tests\Feature;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
@@ -106,6 +107,32 @@ class IntegrityTest extends TestCase
             $this->assertFalse($user->toggleFavorite($post));
             $this->assertSame(0, Favorite::query()->count());
         }
+    }
+
+    public function test_a_toggle_refused_for_a_favorite_removed_before_the_read_is_not_thrown(): void
+    {
+        $user = User::create();
+        $post = Post::create();
+        $user->favorite($post);
+
+        // Concurrent toggles of one pair: each time the pair index refuses the
+        // insert, another request removes the favorite before the read, and
+        // yet another adds it back before an insert could run again.
+        $reads = 0;
+        Favorite::addGlobalScope('removed-by-another-request', function (Builder $query) use (&$reads) {
+            $reads++;
+            $query->whereRaw('0 = 1');
+        });
+
+        try {
+            $this->assertFalse($user->toggleFavorite($post));
+        } finally {
+            Favorite::clearBootedModels();
+        }
+
+        // One read for the refused row and one for the state; no insert ran again.
+        $this->assertSame(2, $reads);
+        $this->assertSame(1, DB::table('favorites')->count());
     }
 
     public function test_a_violation_of_another_unique_index_is_not_swallowed(): void
@@ -230,7 +257,7 @@ class IntegrityTest extends TestCase
             $this->assertStringContainsString('Deadlock found', $exception->getMessage());
         }
 
-        $this->assertSame(3, $attempts->count);
+        $this->assertSame(5, $attempts->count);
         $this->assertSame(0, Favorite::query()->count());
     }
 
