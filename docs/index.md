@@ -19,13 +19,13 @@ breadcrumbs:
 card:
   topic: database
   icon: star
-  tags: favorites favorite unfavorite toggle saved items eloquent polymorphic morph users posts products uuid ulid soft deletes events unique index
+  tags: favorites favorite unfavorite toggle saved items eloquent polymorphic morph users posts products uuid ulid soft deletes events unique index ai-ready laravel-boost
   description: "Let any Eloquent model favorite any other: favorite, unfavorite and toggle with results that say what changed, a unique index that keeps each pair to one row, and native relations for counts and eager loading."
 
 seo:
   title: "{package.fullName} - Polymorphic Favorites for Eloquent Models"
   description: "{package.name} adds favorites between any two Laravel Eloquent models: favorite, unfavorite and toggle, database-enforced uniqueness, withCount and eager loading, UUID and ULID keys."
-  keywords: laravel favorites, laravel favorite package, eloquent favorites, laravel polymorphic favorites, laravel favorite unfavorite toggle, laravel favoritable, laravel favoriter, laravel favorites count, laravel morph favorites
+  keywords: laravel favorites, laravel favorite package, eloquent favorites, laravel polymorphic favorites, laravel favorite unfavorite toggle, laravel favoritable, laravel favoriter, laravel favorites count, laravel morph favorites, laravel boost, ai ready
   author: Pharaonic
   images:
     - "{package.cover}"
