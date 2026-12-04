@@ -1,5 +1,9 @@
 <?php
 
+declare(strict_types=1);
+
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Pharaonic\Laravel\Favorites\Models\Favorite;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\Bot;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\Post;
@@ -121,4 +125,24 @@ test('query builder deletes skip model events and cleanup', function () {
         ->delete();
 
     $this->assertSame(0, Favorite::query()->count());
+});
+
+test('a failing cleanup rolls the delete back inside a transaction', function () {
+    $post = Post::create();
+    User::create()->favorite($post);
+
+    // The cleanup now targets a table that does not exist, so it fails after the post row is gone.
+    $this->app['config']->set('pharaonic.favorites.table', 'missing_favorites');
+
+    try {
+        DB::transaction(function () use ($post) {
+            $post->delete();
+        });
+        $this->fail('The cleanup did not fail.');
+    } catch (QueryException $exception) {
+    }
+
+    $this->app['config']->set('pharaonic.favorites.table', 'favorites');
+    $this->assertTrue(Post::query()->whereKey($post->getKey())->exists());
+    $this->assertSame(1, Favorite::query()->count());
 });
