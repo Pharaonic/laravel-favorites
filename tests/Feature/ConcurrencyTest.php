@@ -14,12 +14,13 @@ use Symfony\Component\Process\Process;
  */
 
 /**
- * Start eight workers on the pair at the same moment and collect what each returned.
+ * Start eight workers on the pair at the same moment and collect what each
+ * returned. With rounds, each worker repeats the action and returns its last result.
  *
  * @param  array<string, string>  $env
  * @return array{0: User, 1: Post, 2: array<int, int>}
  */
-function favoriteRace(array $env, string $action, bool $favorited = false): array
+function favoriteRace(array $env, string $action, bool $favorited = false, int $rounds = 1): array
 {
     $user = User::create();
     $post = Post::create();
@@ -34,7 +35,7 @@ function favoriteRace(array $env, string $action, bool $favorited = false): arra
 
     for ($i = 0; $i < 8; $i++) {
         $process = new Process(
-            [PHP_BINARY, __DIR__.'/../Processes/worker.php', $action, (string) $user->getKey(), (string) $post->getKey(), $start],
+            [PHP_BINARY, __DIR__.'/../Processes/worker.php', $action, (string) $user->getKey(), (string) $post->getKey(), $start, (string) $rounds],
             null,
             $env,
             null,
@@ -75,7 +76,9 @@ test('simultaneous unfavorites delete the row once', function () {
 });
 
 test('simultaneous toggles never duplicate the favorite', function () {
-    [$user, $post] = favoriteRace($this->useSharedDatabase(), 'toggle');
+    // One toggle per worker rarely overlaps enough to reach the narrow window
+    // between a refused insert and its read; fifty each do.
+    [$user, $post] = favoriteRace($this->useSharedDatabase(), 'toggle', false, 50);
 
     expect(Favorite::query()->count())->toBeLessThanOrEqual(1)
         ->and($user->hasFavorited($post))->toBe(Favorite::query()->count() === 1);
