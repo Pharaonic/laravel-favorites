@@ -17,7 +17,17 @@ $post->restore();      // $post->favoritedBy($user) is still true
 $post->forceDelete();  // the favorites are deleted
 ```
 
-The cleanup deletes the rows with one query and dispatches no `FavoriteRemoved` events.
+The cleanup deletes the rows with one query per direction and dispatches no `FavoriteRemoved` events.
+
+### Atomicity
+
+The cleanup runs after the model's row is deleted, as separate statements. When you delete inside a transaction, the model and its favorites go together: if the cleanup fails, the whole transaction rolls back and the model is still there. Outside a transaction, a cleanup that fails (a lost connection, say) leaves the model deleted and its favorites in the table. Delete inside a transaction when that matters:
+
+```php
+DB::transaction(function () use ($post) {
+    $post->delete();
+});
+```
 
 ### Turning cleanup off
 
