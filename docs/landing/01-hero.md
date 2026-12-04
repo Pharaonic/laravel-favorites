@@ -9,6 +9,8 @@ badges:
     color: purple
   - label: "{package.downloadsShort}+ downloads"
     color: blue
+  - label: AI Ready · Laravel Boost
+    color: violet
 eyebrow: "{package.name}"
 title: One favorite per pair,
 highlight: guaranteed by the database
@@ -27,4 +29,4 @@ labels:
   copied: Copied!
 ---
 
-Add `CanFavorite` to the model that favorites and `HasFavorites` to the model that is favorited, run one migration, and write `$user->favorite($post)`. A unique index keeps each pair to one row, even when two requests arrive at once.
+Add `CanFavorite` to the model that favorites and `HasFavorites` to the model that is favorited, run one migration, and write `$user->favorite($post)`. A unique index keeps each pair to one row, even when two requests arrive at once. It is AI ready: `php artisan boost:install` teaches your coding agent the package through Laravel Boost.
