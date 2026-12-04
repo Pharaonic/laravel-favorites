@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
 
     /*
@@ -14,6 +16,20 @@ return [
     */
 
     'table' => 'favorites',
+
+    /*
+    |--------------------------------------------------------------------------
+    | Events
+    |--------------------------------------------------------------------------
+    |
+    | Dispatch FavoriteCreated and FavoriteRemoved when a call inserts or deletes
+    | a favorite. Inside a database transaction they wait for the outermost
+    | commit, and a rollback drops them. Favorites::withoutEvents() silences
+    | them for one callback instead.
+    |
+    */
+
+    'events' => true,
 
     /*
     |--------------------------------------------------------------------------
