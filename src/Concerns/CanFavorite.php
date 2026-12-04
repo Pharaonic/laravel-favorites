@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Concerns;
 
 use Illuminate\Database\Eloquent\Model;
@@ -17,7 +19,7 @@ trait CanFavorite
      */
     public static function bootCanFavorite(): void
     {
-        static::deleted(function (Model $model) {
+        static::deleted(function (Model $model): void {
             FavoriteManager::cleanUp($model, 'favoriter');
         });
     }
