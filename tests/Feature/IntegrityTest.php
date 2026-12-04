@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
@@ -163,6 +164,31 @@ function favoritesUsesMariaDbSnapshotIsolation(): bool
     return is_object($setting) && (int) $setting->enabled === 1;
 }
 
+test('a toggle refused for a favorite removed before the read is not thrown', function () {
+    $user = User::create();
+    $post = Post::create();
+    $user->favorite($post);
+
+    // Concurrent toggles of one pair: each time the pair index refuses the
+    // insert, another request removes the favorite before the read, and
+    // yet another adds it back before an insert could run again.
+    $reads = 0;
+    Favorite::addGlobalScope('removed-by-another-request', function (Builder $query) use (&$reads) {
+        $reads++;
+        $query->whereRaw('0 = 1');
+    });
+
+    try {
+        expect($user->toggleFavorite($post))->toBeFalse();
+    } finally {
+        Favorite::clearBootedModels();
+    }
+
+    // One read for the refused row and one for the state; no insert ran again.
+    expect($reads)->toBe(2)
+        ->and(DB::table('favorites')->count())->toBe(1);
+});
+
 test('a violation of another unique index is not swallowed', function () {
     Schema::table('favorites', function (Blueprint $table) {
         $table->unique(['favoriter_type', 'favoriter_id'], 'favorites_one_per_favoriter');
@@ -274,7 +300,7 @@ test('a deadlock that keeps happening is thrown', function () {
     $post = Post::create();
 
     expect(fn () => $user->favorite($post))->toThrow(QueryException::class, 'Deadlock found')
-        ->and($attempts->count)->toBe(3)
+        ->and($attempts->count)->toBe(5)
         ->and(Favorite::query()->count())->toBe(0);
 });
 
