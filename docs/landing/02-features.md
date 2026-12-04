@@ -23,4 +23,7 @@ items:
   - icon: shield-check
     title: Clean Deletes
     text: Deleting a model deletes its favorites; a soft delete keeps them, so a restored model keeps its favorites.
+  - icon: bot
+    title: AI Ready
+    text: "Ships a Laravel Boost guideline and a `favorites-development` skill, so `php artisan boost:install` teaches Claude Code, Cursor, Codex or Copilot the package."
 ---

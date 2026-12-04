@@ -2,6 +2,12 @@
 
 The full list of changes in each release is in the [changelog](https://github.com/Pharaonic/laravel-favorites/blob/11.x/CHANGELOG.md).
 
+### From 11.1 to 11.2
+
+No code changes are required. In tests that use `RefreshDatabase` or `DatabaseTransactions`, 11.1 held `FavoriteCreated` and `FavoriteRemoved` for the test's transaction, which never commits, so `Event::fake()` never saw them; 11.2 dispatches them as it would outside a transaction (see [Events](#events)).
+
+New in 11.2: Laravel Boost resources (see [AI Ready](#ai-ready)).
+
 ### From 11.0 to 11.1
 
 No code changes are required, but one behavior changed:
