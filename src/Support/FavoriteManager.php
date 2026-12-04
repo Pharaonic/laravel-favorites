@@ -41,7 +41,7 @@ final class FavoriteManager
     /**
      * How many times a write runs when a concurrent request keeps getting in its way.
      */
-    private const ATTEMPTS = 3;
+    private const ATTEMPTS = 5;
 
     /**
      * Favorite the favoritable. True when this call created the favorite.
@@ -77,6 +77,8 @@ final class FavoriteManager
             return true;
         }
 
+        // A model event cancelled the insert, or another request removed the
+        // favorite the pair index refused it for: report the pair as it is now.
         if ($favorite === null) {
             return self::has($favoriter, $favoritable);
         }
@@ -307,9 +309,16 @@ final class FavoriteManager
      * needs the row, so it reads it, and that error reaches the caller, who retries
      * the transaction as after a deadlock.
      *
+     * When the pair index refused the row and the read then misses it, another
+     * request removed the favorite in between: the refusal still answers the
+     * call, and nothing is inserted again. Inserting again would race the
+     * other requests anew; under steady toggling of one pair that could repeat
+     * until the attempts ran out, and the refusal reached the caller.
+     *
      * @return array{0: Favorite|null, 1: bool} the favorite (null when a model event
-     *                                          cancelled the insert, or when $needsRow is
-     *                                          false and the pair index refused it), and
+     *                                          cancelled the insert, or when the pair
+     *                                          index refused it and $needsRow is false
+     *                                          or the favorite is already gone), and
      *                                          whether this call created it
      */
     private static function insert(Model $favoriter, Model $favoritable, bool $needsRow): array
@@ -330,19 +339,21 @@ final class FavoriteManager
                     : $favorite->save();
             } catch (QueryException $exception) {
                 if (self::isUniqueViolation($exception)) {
-                    if (! $needsRow && self::isPairViolation($exception, $favorite->getTable())) {
+                    $isPair = self::isPairViolation($exception, $favorite->getTable());
+
+                    if (! $needsRow && $isPair) {
                         return [null, false];
                     }
 
                     $existing = self::findPair($pair, true);
 
-                    if ($existing instanceof Favorite) {
+                    if ($existing instanceof Favorite || $isPair) {
                         return [$existing, false];
                     }
 
-                // The favorite was deleted between the insert and the read: insert
-                // again. When it keeps missing, another unique index refused the
-                // row, which is not ours to swallow.
+                // The driver's message did not name the pair index, and the
+                // favorite is missing: insert again. When it keeps missing,
+                // another unique index refused the row, which is not ours to swallow.
                 } elseif (! self::canRetry($exception, $connection)) {
                     throw $exception;
                 }
@@ -350,6 +361,8 @@ final class FavoriteManager
                 if ($attempt >= self::ATTEMPTS) {
                     throw $exception;
                 }
+
+                self::pause($attempt);
 
                 continue;
             }
@@ -380,6 +393,8 @@ final class FavoriteManager
                 if ($attempt >= self::ATTEMPTS || ! self::canRetry($exception, $favorite->getConnection())) {
                     throw $exception;
                 }
+
+                self::pause($attempt);
             }
         }
 
@@ -415,6 +430,15 @@ final class FavoriteManager
         $favorite = $query->first();
 
         return $favorite instanceof Favorite ? $favorite : null;
+    }
+
+    /**
+     * Wait a short, growing, jittered pause before a write runs again, so
+     * requests racing for one pair stop colliding at the same moment.
+     */
+    private static function pause(int $attempt): void
+    {
+        usleep(random_int(5000, 20000) * $attempt);
     }
 
     /**
