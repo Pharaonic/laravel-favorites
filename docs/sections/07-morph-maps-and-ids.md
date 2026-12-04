@@ -31,6 +31,12 @@ $document->favorite($comment);  // UUID favoriter, integer favoritable
 
 Keys are stored as strings (`42` becomes `'42'`). A key longer than 64 characters throws an `InvalidArgumentException` instead of being cut.
 
+### String keys and collation
+
+The id columns take your connection's collation, and the package doesn't change keys before it stores them. On MySQL and MariaDB the usual collations (`utf8mb4_unicode_ci`, `utf8mb4_0900_ai_ci`) compare text case-insensitively and ignore trailing spaces. Two string keys that differ only that way, such as `abc` and `ABC`, are then the same key to the favorites table: favoriting one reports the other as already favorited. PostgreSQL and SQLite compare keys exactly.
+
+Integer keys, UUIDs and ULIDs aren't affected, as long as each model writes its keys in one case. If your models use string keys that can differ only by case or trailing spaces, store them in one canonical form, or give `favoriter_id` and `favoritable_id` a binary collation (`utf8mb4_bin`) in a migration of your own.
+
 ### No foreign keys
 
 The table has no `FOREIGN KEY` constraints. A polymorphic column points at a different table on each row (`users`, `bots`, `posts`), and a foreign key can only reference one table. The package deletes a model's favorites when the model is deleted instead (see [Deletes and Soft Deletes](#deletion-and-soft-deletes)).

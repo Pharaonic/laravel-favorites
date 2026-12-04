@@ -1,7 +1,11 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Tests\Feature;
 
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Pharaonic\Laravel\Favorites\Models\Favorite;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\Bot;
 use Pharaonic\Laravel\Favorites\Tests\Fixtures\Post;
@@ -134,5 +138,26 @@ class DeletionTest extends TestCase
             ->delete();
 
         $this->assertSame(0, Favorite::query()->count());
+    }
+
+    public function test_a_failing_cleanup_rolls_the_delete_back_inside_a_transaction(): void
+    {
+        $post = Post::create();
+        User::create()->favorite($post);
+
+        // The cleanup now targets a table that does not exist, so it fails after the post row is gone.
+        $this->app['config']->set('pharaonic.favorites.table', 'missing_favorites');
+
+        try {
+            DB::transaction(function () use ($post) {
+                $post->delete();
+            });
+            $this->fail('The cleanup did not fail.');
+        } catch (QueryException $exception) {
+        }
+
+        $this->app['config']->set('pharaonic.favorites.table', 'favorites');
+        $this->assertTrue(Post::query()->whereKey($post->getKey())->exists());
+        $this->assertSame(1, Favorite::query()->count());
     }
 }
