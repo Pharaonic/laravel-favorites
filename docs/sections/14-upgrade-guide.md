@@ -2,6 +2,10 @@
 
 The full list of changes in each release is in the [changelog](https://github.com/Pharaonic/laravel-favorites/blob/7.x/CHANGELOG.md).
 
+### From 7.1.0 to 7.1.1
+
+No code changes are required. In tests that use `RefreshDatabase` or `DatabaseTransactions`, 7.1.0 held `FavoriteCreated` and `FavoriteRemoved` for the test's transaction, which never commits, so `Event::fake()` never saw them; 7.1.1 dispatches them as it would outside a transaction (see [Events](#events)).
+
 ### From 7.0 to 7.1
 
 No code changes are required, but one behavior changed:

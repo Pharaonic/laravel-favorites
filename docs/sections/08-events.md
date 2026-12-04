@@ -45,6 +45,36 @@ DB::transaction(function () use ($user, $post) {
 });                           // FavoriteCreated is dispatched here
 ```
 
+### In your tests
+
+`RefreshDatabase` and `DatabaseTransactions` wrap each test in a transaction that is rolled back, never committed. The package doesn't count it: a favorite written in the test is dispatched right away, as it would be outside a transaction in production, so `Event::fake()` and `Event::assertDispatched()` see it. A `DB::transaction()` inside the test still holds the events until it commits.
+
+```php
+use App\Post;
+use App\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Event;
+use Pharaonic\Laravel\Favorites\Events\FavoriteCreated;
+
+class FavoriteTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_favoriting_a_post_notifies_its_author()
+    {
+        Event::fake([FavoriteCreated::class]);
+        $user = User::create(['name' => 'Ahmed']);
+        $post = Post::create(['title' => 'Hello']);
+
+        $user->favorite($post);
+
+        Event::assertDispatched(FavoriteCreated::class);
+    }
+}
+```
+
+The package recognizes that transaction because Laravel begins it without the connection's transaction events. A transaction your own code begins with the event dispatcher removed from the connection is treated the same way.
+
 ### Turning events off
 
 Set `events` to `false` to dispatch neither event:
