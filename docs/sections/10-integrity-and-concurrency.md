@@ -10,7 +10,7 @@ Inside a transaction the insert runs in a savepoint, so a refused insert doesn't
 
 ### Deadlocks
 
-On MySQL, a favorite and an unfavorite (or two toggles) of the same pair at the same moment can make InnoDB roll back one of the statements to break a deadlock. Outside a transaction, the package runs that statement again, up to three times, so the call still returns its normal result. Inside your own transaction, the database has already rolled the whole transaction back, so the deadlock reaches you; run the transaction with retries:
+On MySQL, a favorite and an unfavorite (or two toggles) of the same pair at the same moment can make InnoDB roll back one of the statements to break a deadlock. Outside a transaction, the package runs that statement again, up to five times in all, after a short random pause that grows with each attempt, so the call still returns its normal result. Inside your own transaction, the database has already rolled the whole transaction back, so the deadlock reaches you; run the transaction with retries:
 
 ```php
 DB::transaction(function () use ($user, $post) {
@@ -48,6 +48,8 @@ for ($attempt = 1; ; $attempt++) {
 ### Toggling under concurrency
 
 `toggleFavorite()` inserts first: when the insert works, the pair is now favorited and the call returns true. When the pair already has a favorite, the call deletes it and returns false. Nothing serializes the two steps.
+
+When the unique index refuses the insert and another request removes the favorite before the call can read it, the call doesn't insert again: the pair was favorited when it toggled, and another request already removed it. It returns the pair's state as it reads it then, usually false.
 
 What is guaranteed:
 
