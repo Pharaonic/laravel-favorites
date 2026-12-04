@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## 6.1.1 - Unreleased
+
+### Fixed
+
+- `toggleFavorite()` could throw the pair index's unique violation (SQLSTATE 23505 on PostgreSQL) when other requests kept toggling the same pair: after the index refused the insert and another request removed the favorite before the read, it inserted again, up to three times. It now returns the pair's current state instead.
+- A deadlock outside a transaction is retried up to five times in all, after a short random pause that grows with each attempt, instead of three times back to back: MariaDB rolled back the same pair's racing statements again on every immediate retry, so a deadlock could still reach the caller.
+- `FavoriteCreated` and `FavoriteRemoved` are dispatched in application tests that use `RefreshDatabase` or `DatabaseTransactions`: the test's own transaction, which never commits, no longer holds them back, so `Event::fake()` sees them.
+
 ## 6.1.0 - 2026-12-04
 
 ### Added

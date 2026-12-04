@@ -19,6 +19,12 @@ class ConcurrencyTest extends TestCase
 {
     private const WORKERS = 8;
 
+    /**
+     * How many times each worker toggles: one toggle each rarely overlaps
+     * enough to reach the narrow window between a refused insert and its read.
+     */
+    private const TOGGLE_ROUNDS = 50;
+
     public function test_simultaneous_favorites_create_one_row_and_one_true(): void
     {
         [$user, $post, $results] = $this->race('favorite');
@@ -39,7 +45,7 @@ class ConcurrencyTest extends TestCase
 
     public function test_simultaneous_toggles_never_duplicate_the_favorite(): void
     {
-        [$user, $post] = $this->race('toggle');
+        [$user, $post] = $this->race('toggle', false, self::TOGGLE_ROUNDS);
 
         $this->assertLessThanOrEqual(1, Favorite::query()->count());
         $this->assertSame(Favorite::query()->count() === 1, $user->hasFavorited($post));
@@ -48,7 +54,7 @@ class ConcurrencyTest extends TestCase
     /**
      * @return array{0: User, 1: Post, 2: array<int, int>}
      */
-    private function race(string $action, bool $favorited = false): array
+    private function race(string $action, bool $favorited = false, int $rounds = 1): array
     {
         $env = $this->useSharedDatabase();
         $user = User::create();
@@ -64,7 +70,7 @@ class ConcurrencyTest extends TestCase
 
         for ($i = 0; $i < self::WORKERS; $i++) {
             $process = new Process(
-                [PHP_BINARY, __DIR__.'/../Concurrency/worker.php', $action, (string) $user->getKey(), (string) $post->getKey(), $start],
+                [PHP_BINARY, __DIR__.'/../Concurrency/worker.php', $action, (string) $user->getKey(), (string) $post->getKey(), $start, (string) $rounds],
                 null,
                 $env,
                 null,
