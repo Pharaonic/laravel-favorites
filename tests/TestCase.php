@@ -6,6 +6,7 @@ namespace Pharaonic\Laravel\Favorites\Tests;
 
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Pharaonic\Laravel\Favorites\FavoritesServiceProvider;
@@ -18,7 +19,11 @@ abstract class TestCase extends Orchestra
         parent::setUp();
 
         $this->resetMorphMap();
-        $this->freshDatabase();
+
+        // RefreshDatabase tests build the tables before their transaction begins.
+        if (! in_array(RefreshDatabase::class, class_uses_recursive($this), true)) {
+            $this->freshDatabase();
+        }
     }
 
     protected function tearDown(): void
