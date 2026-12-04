@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Favorites\Concerns;
 
 use Illuminate\Database\Eloquent\Builder;
@@ -17,7 +19,7 @@ trait HasFavorites
      */
     public static function bootHasFavorites(): void
     {
-        static::deleted(function (Model $model) {
+        static::deleted(function (Model $model): void {
             FavoriteManager::cleanUp($model, 'favoritable');
         });
     }
@@ -59,7 +61,7 @@ trait HasFavorites
      */
     public function scopeWhereFavoritedBy(Builder $query, Model $favoriter): void
     {
-        $query->whereHas('favorites', function (Builder $favorites) use ($favoriter) {
+        $query->whereHas('favorites', function (Builder $favorites) use ($favoriter): void {
             FavoriteManager::constrain($favorites, 'favoriter', $favoriter);
         });
     }
