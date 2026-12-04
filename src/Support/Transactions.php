@@ -18,6 +18,12 @@ use Illuminate\Database\Events\TransactionRolledBack;
  * an entry above the level a transaction ends at is treated as rolled back
  * before anything else runs: it never reaches a later, unrelated commit.
  *
+ * A transaction that began without an event is not counted: RefreshDatabase
+ * and DatabaseTransactions begin the test's transaction with the connection's
+ * event dispatcher removed, and roll it back the same way, so it never commits.
+ * The transactions above those levels are the outermost ones, as they are in
+ * production, and application tests see the events (Event::fake() included).
+ *
  * @internal
  */
 final class Transactions
@@ -28,12 +34,22 @@ final class Transactions
     private array $pending = [];
 
     /**
+     * The levels, per connection, of the open transactions whose beginning was seen.
+     *
+     * @var array<string, array<int, true>>
+     */
+    private array $began = [];
+
+    /**
      * Run the callback after the transaction commits, or now when none is open.
      */
     public function afterCommit(ConnectionInterface $connection, Closure $callback): void
     {
-        if ($connection->transactionLevel() === 0) {
-            $this->discardAbove(self::name($connection), 0);
+        $name = self::name($connection);
+        $level = $connection->transactionLevel();
+
+        if ($level <= $this->unseenLevels($name, $level)) {
+            $this->discardAbove($name, $level);
             $callback();
 
             return;
@@ -47,7 +63,9 @@ final class Transactions
      */
     public function afterRollback(ConnectionInterface $connection, Closure $callback): void
     {
-        if ($connection->transactionLevel() > 0) {
+        $level = $connection->transactionLevel();
+
+        if ($level > $this->unseenLevels(self::name($connection), $level)) {
             $this->push($connection, null, $callback);
         }
     }
@@ -57,7 +75,12 @@ final class Transactions
      */
     public function began(TransactionBeginning $event): void
     {
-        $this->discardAbove((string) $event->connectionName, $event->connection->transactionLevel() - 1);
+        $name = (string) $event->connectionName;
+        $level = $event->connection->transactionLevel();
+
+        $this->forgetAbove($name, $level - 1);
+        $this->began[$name][$level] = true;
+        $this->discardAbove($name, $level - 1);
     }
 
     public function committed(TransactionCommitted $event): void
@@ -67,12 +90,13 @@ final class Transactions
 
         // The transaction that committed was at $level + 1; anything above it ended unnoticed.
         $this->discardAbove($name, $level + 1);
+        $this->forgetAbove($name, $level);
 
         if (! isset($this->pending[$name])) {
             return;
         }
 
-        if ($level > 0) {
+        if ($level > $this->unseenLevels($name, $level)) {
             foreach ($this->pending[$name] as $index => $entry) {
                 $this->pending[$name][$index]['level'] = min($entry['level'], $level);
             }
@@ -95,11 +119,51 @@ final class Transactions
         $name = (string) $event->connectionName;
         $level = $event->connection->transactionLevel();
 
+        $this->forgetAbove($name, $level);
+
         if (! isset($this->pending[$name])) {
             return;
         }
 
         $this->discardAbove($name, $level);
+    }
+
+    /**
+     * How many of the lowest open levels began without an event, like the
+     * transaction RefreshDatabase wraps each test in. Callbacks registered at
+     * or below them run now, as outside a transaction.
+     */
+    private function unseenLevels(string $name, int $level): int
+    {
+        $this->forgetAbove($name, $level);
+
+        $unseen = 0;
+
+        while ($unseen < $level && ! isset($this->began[$name][$unseen + 1])) {
+            $unseen++;
+        }
+
+        return $unseen;
+    }
+
+    /**
+     * Forget the transactions seen beginning above a level: they have ended.
+     */
+    private function forgetAbove(string $name, int $level): void
+    {
+        if (! isset($this->began[$name])) {
+            return;
+        }
+
+        foreach (array_keys($this->began[$name]) as $began) {
+            if ($began > $level) {
+                unset($this->began[$name][$began]);
+            }
+        }
+
+        if ($this->began[$name] === []) {
+            unset($this->began[$name]);
+        }
     }
 
     /**
